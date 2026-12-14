@@ -32,6 +32,10 @@
   .paper .r{text-align:right;font-family:"JetBrains Mono",monospace;white-space:nowrap}
   .paper .sum{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-top:auto}
   .paper .tot{text-align:right}.paper .tot b{display:block;font-size:22px;font-family:"JetBrains Mono",monospace}
+  .fa-uhr.on{border-color:var(--warn);color:var(--warn)}
+  .fa-seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:2px;background:var(--field)}
+  .fa-seg button{border:0;background:transparent;border-radius:999px;padding:6px 14px;font-weight:600;color:var(--muted)}
+  .fa-seg button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent)}
   .paper .qr{display:flex;gap:10px;align-items:center;font-size:9px;color:#6b7182}
   .paper .qr .q{width:96px;height:96px;display:grid;place-items:center;border:1px dashed #c8ccd6;text-align:center;font-size:9px}
   .paper .qr img,.paper .qr canvas{width:96px!important;height:96px!important}
@@ -58,7 +62,7 @@
   const addDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10) };
   // osobní údaje dodavatele se vyplňují v Nastavení (v kódu nejsou, kód je veřejný)
   const CFG0 = { rateSrc: 'mzda', name: '', addr: '', ico: '', dic: '', platce: false, ucet: '', email: '', tel: '',
-    zapis: 'Fyzická osoba zapsaná v živnostenském rejstříku.', splatnost: 10, limit: 2000000, cislo: 'MMRRRR', sazba: '',
+    zapis: 'Fyzická osoba zapsaná v živnostenském rejstříku.', uhrada: 'prevod', splatnost: 10, limit: 2000000, cislo: 'MMRRRR', sazba: '',
     pravidelne: [{ t: 'Projekční práce na Vašich zakázkách dle SoD', p: 45000, on: true }, { t: 'Gemini Pro Ai - předplatné', p: 550, on: false }],
     mailPredmet: 'Faktura č. {cislo}',
     mailText: 'Dobrý den,\n\nv příloze zasílám fakturu č. {cislo} na částku {castka} se splatností {splatnost}.\nPlatbu prosím pošlete na účet {ucet}, variabilní symbol {vs}.\n\nDěkuji a přeji hezký den\n{jmeno}\n{telefon}' };
@@ -82,7 +86,9 @@
   function fillTpl(t, d, inv) {
     const tot = totals(inv, d.cfg.platce).total;
     const map = { cislo: inv.cislo, castka: fmt.czk2(tot), splatnost: fmt.date(inv.splatnost), vs: vsOf(inv.cislo), ucet: d.cfg.ucet || '', jmeno: d.cfg.name || '', telefon: d.cfg.tel || '', odberatel: inv.client?.name || '' };
-    return String(t || '').replace(/\{(\w+)\}/g, (m, k) => map[k] ?? m);
+    let txt = String(t || '');
+    if (inv.uhrada === 'hotove') txt = txt.split('\n').map(l => /\{(ucet|vs)\}/.test(l) ? (inv.stav === 'zaplaceno' ? 'Faktura byla uhrazena v hotovosti.' : 'Platba proběhne v hotovosti.') : l).join('\n');   // hotově: bez čísla účtu
+    return txt.replace(/\{(\w+)\}/g, (m, k) => map[k] ?? m);
   }
   const ATELIER = { name: 'Atelier Kozák s.r.o.', addr: 'Nádražní 169\n517 73 Opočno', ico: '28813863', dic: 'CZ28813863', email: '' };
   function load(store) {
@@ -96,7 +102,9 @@
   }
   const lineBase = it => (+it.q || 0) * (+it.p || 0);
   const totals = (inv, platce) => { if (inv.fixed && inv.fixed.total != null) { const t = +inv.fixed.total, b = inv.fixed.base ?? t; return { base: b, vat: t - b, total: t } } let base = 0, vat = 0; for (const it of inv.items) { const b = lineBase(it); base += b; if (platce) vat += b * (+it.v || 0) / 100 } return { base, vat, total: Math.round((base + vat) * 100) / 100 } };
-  const status = inv => inv.stav === 'zaplaceno' ? ['zaplaceno', 'ok'] : inv.stav === 'koncept' ? ['koncept', 'dim'] : inv.splatnost < App.today() ? ['po splatnosti', 'bad'] : ['čeká na úhradu', 'warn'];
+  const UHR = { prevod: 'převodem', hotove: 'hotově' };
+  const uhrOf = inv => inv.uhrada === 'hotove' ? 'hotove' : 'prevod';
+  const status = inv => inv.stav === 'zaplaceno' ? [uhrOf(inv) === 'hotove' ? 'zaplaceno hotově' : 'zaplaceno', 'ok'] : inv.stav === 'storno' ? ['stornováno', 'dim'] : inv.stav === 'koncept' ? ['koncept', 'dim'] : inv.splatnost < App.today() ? ['po splatnosti', 'bad'] : ['čeká na úhradu', 'warn'];
   function nextNo(d, y, date) {
     if ((d.cfg?.cislo || CFG0.cislo) === 'MMRRRR') {   // např. 072026 = červenec 2026
       const dd = date || App.today(), base = dd.slice(5, 7) + dd.slice(0, 4), taken = new Set(d.inv.map(i => String(i.cislo)));
@@ -126,6 +134,7 @@
   }
   /* Řetězec pro QR Platbu (formát SPAYD) */
   function spayd(d, inv) {
+    if (uhrOf(inv) === 'hotove') return null;
     const iban = czIban(d.cfg.ucet); if (!iban) return null;
     const t = totals(inv, d.cfg.platce).total;
     return `SPD*1.0*ACC:${iban}*AM:${t.toFixed(2)}*CC:CZK*X-VS:${vsOf(inv.cislo)}*DT:${inv.splatnost.replace(/-/g, '')}*MSG:${('Faktura ' + inv.cislo).slice(0, 60)}`;
@@ -135,7 +144,7 @@
   function match(d, txs) {
     let n = 0;
     for (const inv of d.inv) {
-      if (inv.stav !== 'vystaveno') continue;
+      if (inv.stav !== 'vystaveno' || uhrOf(inv) === 'hotove') continue;
       const t = totals(inv, d.cfg.platce).total, no = String(inv.cislo);
       const hit = (txs || []).find(x => x.amount > 0 && Math.abs(x.amount - t) < 0.5 &&
         (String(x.vs || '').replace(/^0+/, '') === vsOf(no).replace(/^0+/, '') || `${x.desc} ${x.note} ${x.party}`.includes(no)));
@@ -376,7 +385,7 @@
         { name: 'invoices_stats', description: 'Statistika fakturace za rok: fakturováno (bez DPH), zaplaceno, čeká na úhradu, po splatnosti a obrat vůči limitu pro registraci k DPH.',
           inputSchema: { type: 'object', properties: { rok: { type: 'string' } } },
           run: inp => { const d = load(ctx.store), y = String(inp.rok || new Date().getFullYear()), td = App.today();
-            const iss = d.inv.filter(i => i.stav !== 'koncept'), yr = iss.filter(i => i.vystaveno.startsWith(y)), T = i => totals(i, d.cfg.platce);
+            const iss = d.inv.filter(i => i.stav !== 'koncept' && i.stav !== 'storno'), yr = iss.filter(i => i.vystaveno.startsWith(y)), T = i => totals(i, d.cfg.platce);
             const base = yr.reduce((s, i) => s + T(i).base, 0), open = iss.filter(i => i.stav === 'vystaveno');
             return { rok: y, ukazkova_data: !!d.sample, fakturovano: base, zaplaceno: yr.filter(i => i.stav === 'zaplaceno').reduce((s, i) => s + T(i).total, 0), ceka_na_uhradu: open.reduce((s, i) => s + T(i).total, 0), po_splatnosti: open.filter(i => i.splatnost < td).map(i => lst(d, i)), limit_dph: d.cfg.limit, vycerpano_procent: Math.round(base / d.cfg.limit * 1000) / 10 } } },
         { name: 'invoice_draft', description: 'Vytvoří KONCEPT nové faktury (nevystaví ji). Odběratele hledá podle názvu mezi uloženými, jinak ho založí. Vrací číslo konceptu; uživatel ho pak zkontroluje a vystaví v modulu Faktury.',
@@ -405,7 +414,7 @@
 
     widget(el, ctx) {
       const d = load(ctx.store), y = String(new Date().getFullYear());
-      const iss = d.inv.filter(i => i.stav !== 'koncept');
+      const iss = d.inv.filter(i => i.stav !== 'koncept' && i.stav !== 'storno');
       const year = iss.filter(i => i.vystaveno.startsWith(y)).reduce((s, i) => s + totals(i, d.cfg.platce).base, 0);
       const open = iss.filter(i => i.stav === 'vystaveno'); const openSum = open.reduce((s, i) => s + totals(i, d.cfg.platce).total, 0);
       const late = open.filter(i => i.splatnost < App.today()).length;
@@ -440,7 +449,7 @@
         const years = [...new Set([String(new Date().getFullYear()), ...d.inv.map(i => i.vystaveno.slice(0, 4))])].sort().reverse();
         if (yearF !== 'vse' && !years.includes(yearF)) yearF = years[0];
         const y = yearF === 'vse' ? null : yearF, inY = i => !y || i.vystaveno.startsWith(y);
-        const iss = d.inv.filter(i => i.stav !== 'koncept');
+        const iss = d.inv.filter(i => i.stav !== 'koncept' && i.stav !== 'storno');
         const yr = iss.filter(inY);
         const sum = a => a.reduce((s, i) => s + totals(i, d.cfg.platce).total, 0);
         const base = yr.reduce((s, i) => s + totals(i, d.cfg.platce).base, 0);
@@ -453,8 +462,8 @@
         const row = i => { const [s, c] = status(i); return `<tr><td class="p">${esc(i.cislo)}</td><td><div class="p" style="font-family:var(--f-body)">${esc(i.client?.name || '—')}</div><div class="x">${esc(i.items[0]?.t || '')}</div></td>
               <td class="d">${fmt.date(i.vystaveno)}</td><td class="d">${fmt.date(i.splatnost)}</td><td><span class="pill ${c}">${s}</span>${i.paid ? `<div class="x">${fmt.date(i.paid)}</div>` : ''}${i.sent && !i.paid ? `<div class="x">odesláno ${fmt.date(i.sent.date)}</div>` : ''}</td>
               <td class="amt">${fmt.czk(totals(i, d.cfg.platce).total)}</td>
-              <td style="white-space:nowrap"><button class="btn sm" data-open="${i.id}">Otevřít</button>${i.stav === 'vystaveno' ? ` <button class="btn sm" data-pay="${i.id}">Zaplaceno</button>` : ''}</td></tr>` };
-        const rows = y ? list.map(row).join('') : years.map(yy => { const a = list.filter(i => i.vystaveno.startsWith(yy)); return a.length ? `<tr><td colspan="7" style="padding-top:16px"><span class="lbl" style="font-size:13px">${yy}</span> <span class="muted num">· ${a.length} faktur · ${fmt.czk(sum(a.filter(i => i.stav !== 'koncept')))}</span></td></tr>` + a.map(row).join('') : '' }).join('');
+              <td style="white-space:nowrap"><button class="btn sm fa-uhr${uhrOf(i) === 'hotove' ? ' on' : ''}" data-uhr="${i.id}" title="Přepnout formu úhrady">${uhrOf(i) === 'hotove' ? 'hotově' : 'převodem'}</button> <button class="btn sm" data-open="${i.id}">Upravit</button>${i.stav === 'vystaveno' ? ` <button class="btn sm" data-pay="${i.id}">Zaplaceno</button>` : ''}</td></tr>` };
+        const rows = y ? list.map(row).join('') : years.map(yy => { const a = list.filter(i => i.vystaveno.startsWith(yy)); return a.length ? `<tr><td colspan="7" style="padding-top:16px"><span class="lbl" style="font-size:13px">${yy}</span> <span class="muted num">· ${a.length} faktur · ${fmt.czk(sum(a.filter(i => i.stav !== 'koncept' && i.stav !== 'storno')))}</span></td></tr>` + a.map(row).join('') : '' }).join('');
         T.innerHTML = `<div style="display:flex;flex-direction:column;gap:16px;margin-top:16px">
           <div class="seg" role="group" aria-label="Rok" style="align-self:flex-start">${years.map(yy => `<button data-yr="${yy}" aria-pressed="${yearF === yy}">${yy}</button>`).join('')}<button data-yr="vse" aria-pressed="${yearF === 'vse'}">Všechny roky</button></div>
           <div class="kpis">
@@ -483,13 +492,14 @@
         $('#faNew').onclick = () => { newInv(); tab = 'editor'; draw() };
         $('#faMatch').onclick = () => { const n = match(d, budgetTx()); save(); draw(); ctx.toast(n ? `Spárováno ${n} faktur.` : 'Ve výpisech jsem nenašel žádnou odpovídající platbu (shoda částky a VS).') };
         root.querySelectorAll('[data-open]').forEach(b => b.onclick = () => { cur = JSON.parse(JSON.stringify(d.inv.find(i => i.id === b.dataset.open))); tab = 'editor'; draw() });
+        root.querySelectorAll('[data-uhr]').forEach(b => b.onclick = () => { const i = d.inv.find(x => x.id === b.dataset.uhr); i.uhrada = uhrOf(i) === 'hotove' ? 'prevod' : 'hotove'; save(); draw(); ctx.toast(`Faktura ${i.cislo}: úhrada ${UHR[i.uhrada]}.`) });
         root.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => { const i = d.inv.find(x => x.id === b.dataset.pay); i.stav = 'zaplaceno'; i.paid = App.today(); save(); draw(); ctx.toast(`Faktura ${i.cislo} označena jako zaplacená.`) });
       }
 
       const rec = () => (d.cfg.pravidelne || []).filter(x => x.on && x.t).map(x => ({ t: x.t, q: 1, u: 'ks', p: +x.p || 0, v: d.cfg.platce ? 21 : 0 }));
       function newInv() {
         const y = String(new Date().getFullYear()); const t = App.today();
-        cur = { id: uid(), cislo: nextNo(d.sample ? { inv: [], cfg: d.cfg } : d, y, t), clientId: d.clients[0]?.id || '', client: d.clients[0] ? { ...d.clients[0] } : {}, vystaveno: t, duzp: t, splatnost: addDays(t, +d.cfg.splatnost || 14), items: [...rec(), { t: '', q: 1, u: 'ks', p: 0, v: d.cfg.platce ? 21 : 0 }], note: '', stav: 'koncept', isNew: true };
+        cur = { id: uid(), cislo: nextNo(d.sample ? { inv: [], cfg: d.cfg } : d, y, t), clientId: d.clients[0]?.id || '', client: d.clients[0] ? { ...d.clients[0] } : {}, vystaveno: t, duzp: t, splatnost: addDays(t, +d.cfg.splatnost || 14), uhrada: d.cfg.uhrada || 'prevod', items: [...rec(), { t: '', q: 1, u: 'ks', p: 0, v: d.cfg.platce ? 21 : 0 }], note: '', stav: 'koncept', isNew: true };
       }
 
       /* ---- editor ---- */
@@ -506,6 +516,21 @@
               <label class="field">DUZP<input type="date" id="eZ" value="${cur.duzp}"></label>
               <label class="field">Splatnost<input type="date" id="eS" value="${cur.splatnost}"></label>
             </div>
+            <div class="fgrid" style="margin-top:12px;align-items:end">
+              <div class="field">Forma úhrady<div class="fa-seg" role="group" aria-label="Forma úhrady">${Object.entries(UHR).map(([k, l]) => `<button type="button" data-u="${k}" aria-pressed="${uhrOf(cur) === k}">${l}</button>`).join('')}</div></div>
+              ${cur.isNew ? '' : `<label class="field">Stav<select id="eSt">${[['koncept', 'koncept'], ['vystaveno', 'vystaveno (čeká na úhradu)'], ['zaplaceno', 'zaplaceno'], ['storno', 'stornováno']].map(([k, l]) => `<option value="${k}"${cur.stav === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+              <label class="field"${cur.stav === 'zaplaceno' ? '' : ' hidden'} id="ePw">Datum úhrady<input type="date" id="eP" value="${cur.paid || ''}"></label>`}
+            </div>
+            ${!cur.isNew && cur.stav !== 'koncept' ? `<p class="muted" style="font-size:12px;margin:8px 0 0">Vystavenou fakturu můžete upravit celou – údaje, odběratele, položky i stav. ${cur.sent ? '<span style="color:var(--warn)">Už byla odeslána ' + fmt.date(cur.sent.date) + ', po změně ji pošlete odběrateli znovu.</span>' : ''}</p>` : ''}
+            <details style="margin-top:12px"${cur.clientEdit ? ' open' : ''} id="eClD"><summary class="muted" style="cursor:pointer">Údaje odběratele na této faktuře</summary>
+              <div class="fgrid" style="margin-top:8px">
+                <label class="field" style="grid-column:1/-1">Název<input type="text" data-cl="name" value="${esc(cur.client?.name || '')}"></label>
+                <label class="field" style="grid-column:1/-1">Adresa<textarea data-cl="addr" rows="2">${esc(cur.client?.addr || '')}</textarea></label>
+                <label class="field">IČO<input type="text" data-cl="ico" value="${esc(cur.client?.ico || '')}" inputmode="numeric"></label>
+                <label class="field">DIČ<input type="text" data-cl="dic" value="${esc(cur.client?.dic || '')}"></label>
+                <label class="field">E-mail<input type="text" data-cl="email" value="${esc(cur.client?.email || '')}"></label>
+                <label class="check" style="align-self:end"><input type="checkbox" id="eClSave" checked> uložit změny i do adresáře odběratelů</label>
+              </div></details>
             <div class="lbl" style="margin:16px 0 8px">Položky</div>
             <div class="fa-items" id="eItems">${cur.items.map((it, k) => `<div class="fa-item${pl ? ' dph' : ''}" data-k="${k}">
               <input type="text" data-f="t" value="${esc(it.t)}" placeholder="Popis" aria-label="Popis">
@@ -518,8 +543,8 @@
             <div class="acts" style="margin-top:8px"><button class="btn sm" id="eAdd">+ Položka</button></div>
             <label class="field" style="margin-top:12px">Poznámka na faktuře<textarea id="eNote" rows="2">${esc(cur.note)}</textarea></label>
             <div class="acts" style="margin-top:16px">
-              <button class="btn" id="eSave">Uložit koncept</button>
-              <button class="btn primary" id="eIssue">${cur.stav === 'koncept' ? 'Vystavit' : 'Uložit'}</button>
+              ${cur.isNew || cur.stav === 'koncept' ? '<button class="btn" id="eSave">Uložit koncept</button>' : ''}
+              <button class="btn primary" id="eIssue">${cur.isNew || cur.stav === 'koncept' ? 'Vystavit' : 'Uložit změny'}</button>
               <button class="btn primary" id="eMail">Odeslat e-mailem</button>
               <button class="btn" id="ePrint">Tisk / PDF</button>
               ${!cur.isNew ? '<button class="btn" id="eDup">Duplikovat</button><button class="btn danger" id="eDel">Smazat</button>' : ''}
@@ -532,24 +557,33 @@
         paper();
         const sync = () => {
           cur.cislo = $('#eNo').value.trim(); cur.vystaveno = $('#eV').value; cur.splatnost = $('#eS').value; if ($('#eZ')) cur.duzp = $('#eZ').value; cur.note = $('#eNote').value;
+          cur.client = cur.client || {}; root.querySelectorAll('[data-cl]').forEach(i => cur.client[i.dataset.cl] = i.value.trim());
+          const st = $('#eSt'); if (st) { cur.stav = st.value; $('#ePw').hidden = cur.stav !== 'zaplaceno'; if (cur.stav === 'zaplaceno') { if (!$('#eP').value) $('#eP').value = App.today(); cur.paid = $('#eP').value } else if (cur.stav !== 'zaplaceno') cur.paid = null }
+          const pill = root.querySelector('.fa-ed .phead .pill'); if (pill) { const [t2, c2] = status(cur); pill.textContent = t2; pill.className = 'pill ' + c2 }
           root.querySelectorAll('.fa-item').forEach(r => { const it = cur.items[+r.dataset.k]; r.querySelectorAll('[data-f]').forEach(i => it[i.dataset.f] = i.type === 'number' || i.dataset.f === 'v' ? +i.value : i.value) });
           paper();
         };
         T.querySelectorAll('input,textarea,select:not(#eCl)').forEach(i => i.addEventListener('input', e => { if (e.target.dataset.f && cur.fixed) delete cur.fixed; sync() }));
         $('#eV').addEventListener('change', () => { $('#eS').value = addDays($('#eV').value, +d.cfg.splatnost || 14); if ($('#eZ')) $('#eZ').value = $('#eV').value; sync() });
-        $('#eCl').onchange = e => { if (!e.target.value) { tab = 'klienti'; draw(); ctx.toast('Přidejte odběratele a vraťte se k faktuře.'); return } const c = d.clients.find(x => x.id === e.target.value); cur.clientId = c.id; cur.client = { ...c }; paper() };
+        $('#eCl').onchange = e => { if (!e.target.value) { tab = 'klienti'; draw(); ctx.toast('Přidejte odběratele a vraťte se k faktuře.'); return } const c = d.clients.find(x => x.id === e.target.value); sync(); cur.clientId = c.id; cur.client = { ...c }; draw() };
+        root.querySelectorAll('[data-u]').forEach(b => b.onclick = () => { sync(); cur.uhrada = b.dataset.u; root.querySelectorAll('[data-u]').forEach(x => x.setAttribute('aria-pressed', x.dataset.u === cur.uhrada)); paper() });
+        const eSt = $('#eSt'); if (eSt) eSt.onchange = () => sync();
+        $('#eClD').ontoggle = e => { cur.clientEdit = e.target.open };
         $('#eAdd').onclick = () => { sync(); cur.items.push({ t: '', q: 1, u: 'ks', p: 0, v: 21 }); draw() };
         root.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { sync(); cur.items.splice(+b.dataset.rm, 1); if (!cur.items.length) cur.items.push({ t: '', q: 1, u: 'ks', p: 0, v: 21 }); draw() });
         const store = stav => {
           sync(); if (!cur.cislo) { ctx.toast('Vyplňte číslo faktury.'); return false }
           if (!cur.items.some(i => i.t && i.p)) { ctx.toast('Přidejte aspoň jednu položku s popisem a cenou.'); return false }
           if (d.inv.some(i => i.cislo === cur.cislo && i.id !== cur.id) && !d.sample) { ctx.toast(`Číslo ${cur.cislo} už má jiná faktura.`); return false }
-          dropSample(); if (stav) cur.stav = stav; delete cur.isNew; cur.items = cur.items.filter(i => i.t || +i.p);
+          dropSample(); if (stav) cur.stav = stav; delete cur.isNew;
+          if ($('#eClSave')?.checked && cur.clientId) { const c = d.clients.find(x => x.id === cur.clientId); if (c) for (const k of ['name', 'addr', 'ico', 'dic', 'email']) if (cur.client[k] != null) c[k] = cur.client[k] }
+          if (cur.stav === 'zaplaceno' && !cur.paid) cur.paid = App.today(); if (cur.stav !== 'zaplaceno') cur.paid = null;
+          delete cur.clientEdit; cur.items = cur.items.filter(i => i.t || +i.p);
           const k = d.inv.findIndex(i => i.id === cur.id); const copy = JSON.parse(JSON.stringify(cur)); if (k >= 0) d.inv[k] = copy; else d.inv.push(copy);
           save(); return true;
         };
-        $('#eSave').onclick = () => { if (store(cur.stav === 'koncept' ? 'koncept' : null)) { draw(); ctx.toast('Uloženo.') } };
-        $('#eIssue').onclick = () => { if (store(cur.stav === 'koncept' ? 'vystaveno' : null)) { draw(); ctx.toast(`Faktura ${cur.cislo} vystavena.`) } };
+        if ($('#eSave')) $('#eSave').onclick = () => { if (store(cur.stav === 'koncept' ? 'koncept' : null)) { draw(); ctx.toast('Uloženo.') } };
+        $('#eIssue').onclick = () => { const was = cur.stav, nw = cur.isNew; if (store(cur.stav === 'koncept' || nw ? 'vystaveno' : null)) { draw(); ctx.toast(was === 'koncept' || nw ? `Faktura ${cur.cislo} vystavena.` : `Změny faktury ${cur.cislo} uloženy.`) } };
         $('#ePrint').onclick = () => {
           paper();
           let box = document.getElementById('faPrint'); if (!box) { box = document.createElement('div'); box.id = 'faPrint'; document.body.appendChild(box) }
@@ -612,17 +646,18 @@
         P.innerHTML = `<div class="hd"><div><h3>Faktura${pl ? ' – daňový doklad' : ''}</h3></div><div class="no">č. ${esc(cur.cislo)}</div></div>
           <div class="cols"><div><div class="cap">Dodavatel</div><b>${ph(c.name, 'jméno – doplňte v Nastavení')}</b><br>${ph(c.addr, 'adresa')}<br>IČO: ${ph(c.ico, 'doplňte')}${c.dic ? '<br>DIČ: ' + esc(c.dic) : ''}${c.email ? '<br>' + esc(c.email) : ''}${c.tel ? '<br>' + esc(c.tel) : ''}</div>
             <div><div class="cap">Odběratel</div><b>${ph(cl.name, 'vyberte odběratele')}</b><br>${ph(cl.addr, '')}${cl.ico ? '<br>IČO: ' + esc(cl.ico) : ''}${cl.dic ? '<br>DIČ: ' + esc(cl.dic) : ''}</div></div>
-          <div class="cols"><div><div class="cap">Platební údaje</div>Účet: <b>${ph(c.ucet, 'doplňte')}</b><br>${czIban(c.ucet) ? 'IBAN: ' + czIban(c.ucet).replace(/(.{4})/g, '$1 ') + '<br>' : ''}Variabilní symbol: <b>${esc(vsOf(cur.cislo))}</b><br>Forma úhrady: převodem</div>
+          <div class="cols"><div><div class="cap">Platební údaje</div>${uhrOf(cur) === 'hotove' ? `Forma úhrady: <b>hotově</b>${cur.stav === 'zaplaceno' ? `<br>Uhrazeno v hotovosti${cur.paid ? ' dne ' + fmt.date(cur.paid) : ''}` : ''}` : `Účet: <b>${ph(c.ucet, 'doplňte')}</b><br>${czIban(c.ucet) ? 'IBAN: ' + czIban(c.ucet).replace(/(.{4})/g, '$1 ') + '<br>' : ''}Variabilní symbol: <b>${esc(vsOf(cur.cislo))}</b><br>Forma úhrady: převodem`}</div>
             <div><div class="cap">Data</div>Vystaveno: ${fmt.date(cur.vystaveno)}<br>DUZP: ${fmt.date(cur.duzp)}<br>Splatnost: <b>${fmt.date(cur.splatnost)}</b></div></div>
           <table><thead><tr><th style="text-align:left">Popis</th><th class="r">Množství</th><th class="r">Cena/j.</th>${pl ? '<th class="r">DPH</th>' : ''}<th class="r">Celkem</th></tr></thead><tbody>
           ${cur.items.map(it => `<tr><td>${esc(it.t) || '<span class="ph">popis položky</span>'}${it.d ? `<div style="white-space:pre-line;color:#6b7182;font-size:.9em">${esc(it.d)}</div>` : ''}</td><td class="r">${fmt.num(it.q)} ${esc(it.u)}</td><td class="r">${fmt.num(it.p)}</td>${pl ? `<td class="r">${it.v} %</td>` : ''}<td class="r">${fmt.czk2(lineBase(it) * (pl ? 1 + (+it.v || 0) / 100 : 1))}</td></tr>`).join('')}
           </tbody></table>
           ${cur.note ? `<div>${esc(cur.note).replace(/\n/g, '<br>')}</div>` : ''}
-          <div class="sum"><div class="qr"><div class="q" id="qr"></div><div>QR Platba<br>naskenujte v bankovní aplikaci</div></div>
-            <div class="tot">${pl ? `Základ: ${fmt.czk2(t.base)}<br>DPH: ${fmt.czk2(t.vat)}<br>` : ''}<span class="cap">K úhradě</span><b>${fmt.czk2(t.total)}</b></div></div>
+          <div class="sum"><div class="qr"${uhrOf(cur) === 'hotove' ? ' style="visibility:hidden"' : ''}><div class="q" id="qr"></div><div>QR Platba<br>naskenujte v bankovní aplikaci</div></div>
+            <div class="tot">${pl ? `Základ: ${fmt.czk2(t.base)}<br>DPH: ${fmt.czk2(t.vat)}<br>` : ''}<span class="cap">${cur.stav === 'zaplaceno' ? 'Celkem – uhrazeno' : 'K úhradě'}</span><b>${fmt.czk2(t.total)}</b></div></div>
           <div class="ft">${esc(c.zapis)}${pl ? '' : ' Nejsem plátce DPH.'}</div>`;
         const q = P.querySelector('#qr'), code = spayd(d, cur);
-        if (!code) q.textContent = 'QR se vytvoří po zadání čísla účtu';
+        if (uhrOf(cur) === 'hotove') { /* hotově: bez QR */ }
+        else if (!code) q.textContent = 'QR se vytvoří po zadání čísla účtu';
         else if (window.QRCode) { try { new QRCode(q, { text: code, width: 192, height: 192, correctLevel: QRCode.CorrectLevel.M }) } catch (e) { q.textContent = 'QR nelze vytvořit' } }
         else q.textContent = 'Knihovna QR se nenačetla (chybí internet?)';
       }
@@ -650,7 +685,7 @@
       function viewCfg(T) {
         const c = d.cfg; const f = (k, l, extra = '') => `<label class="field">${l}<input type="text" data-c="${k}" value="${esc(c[k])}" ${extra}></label>`;
         T.innerHTML = `<section class="panel" style="margin-top:16px"><div class="phead"><h2>Údaje dodavatele</h2><span class="muted">Ukládá se automaticky</span></div>
-          <div class="fgrid">${f('name', 'Jméno a příjmení')}${f('ico', 'IČO', 'inputmode="numeric"')}${f('dic', 'DIČ (nepovinné)')}${f('ucet', 'Číslo účtu (123-456789/0800)')}${f('email', 'E-mail')}${f('tel', 'Telefon')}
+          <div class="fgrid">${f('name', 'Jméno a příjmení')}${f('ico', 'IČO', 'inputmode="numeric"')}${f('dic', 'DIČ (nepovinné)')}<label class="field">Výchozí forma úhrady<select data-c="uhrada"><option value="prevod"${(c.uhrada || 'prevod') === 'prevod' ? ' selected' : ''}>převodem</option><option value="hotove"${c.uhrada === 'hotove' ? ' selected' : ''}>hotově</option></select></label>${f('ucet', 'Číslo účtu (123-456789/0800)')}${f('email', 'E-mail')}${f('tel', 'Telefon')}
           <label class="field" style="grid-column:1/-1">Adresa<textarea data-c="addr" rows="2">${esc(c.addr)}</textarea></label>
           <label class="field" style="grid-column:1/-1">Text zápisu v rejstříku<input type="text" data-c="zapis" value="${esc(c.zapis)}"></label>
           <label class="field" style="grid-column:1/-1">Předmět e-mailu s fakturou<input type="text" data-c="mailPredmet" value="${esc(c.mailPredmet)}"></label>
